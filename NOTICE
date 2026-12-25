@@ -1,0 +1,35 @@
+SSV6K out-of-tree driver notices
+================================
+
+Hardware reference
+------------------
+The supplied SSV6051 patch contains these copyright notices:
+
+  Copyright (c) 2015 South Silicon Valley Microelectronics Inc.
+  Copyright (c) 2015 iComm Corporation
+
+Its C source headers state GNU General Public License version 3 or later.
+Its Kconfig file carries GPL-2.0-only and its Makefile carries ISC SPDX
+identifiers. See LICENSES/README.md for the included license texts.
+
+Any hardware definitions or other material derived from that patch must
+retain the applicable copyright and license notices.
+
+Third-party reference
+---------------------
+https://github.com/eloirotava/ssv6xxx was inspected only as a high-level
+hardware/driver reference. It did not provide a license file when inspected.
+No source code or tables from that repository are included in this folder.
+
+Firmware
+--------
+https://github.com/armbian/firmware contains ssv6051-sw.bin, but its README
+describes proprietary firmware with redistribution restrictions and no
+SSV-specific license was supplied. No firmware binary or firmware config is
+included in this folder. The driver expects ssv6051-sw.bin to be installed
+separately in the target system's firmware directory under its applicable
+terms.
+
+This notice is provided for attribution and license compliance. It is not a
+legal opinion and cannot guarantee that a copyright or DMCA claim will not be
+made.
