@@ -4,6 +4,10 @@ This is a fresh, experimental rewrite of the SSV6051 SDIO wireless driver for
 current Linux kernels. It is an out-of-tree module; it does not modify or
 install into the kernel running on this machine.
 
+## Sorry, it is Vibe-coded
+
+This is a personal project, so it is Vibe-coded, sorry but, I am not re-writing old vendor unreadable module code from scratch without AI.
+
 ## Build
 
 From this directory:
