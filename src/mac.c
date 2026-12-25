@@ -42,14 +42,22 @@ static int ssv6k_op_start(struct ieee80211_hw *hw)
 
 static void ssv6k_op_stop(struct ieee80211_hw *hw, bool suspend)
 {
+	struct ssv6k_dev *dev = hw->priv;
+	int ret;
+
 	(void)suspend;
-	ssv6k_hw_stop(hw->priv);
+	ret = ssv6k_hw_stop(dev);
+	if (ret)
+		dev_err(dev->dev, "SSV hardware stop failed: %d\n", ret);
 }
 
 static int ssv6k_op_add_interface(struct ieee80211_hw *hw,
 				  struct ieee80211_vif *vif)
 {
-	(void)hw;
+	struct ssv6k_dev *dev = hw->priv;
+
+	if (READ_ONCE(dev->removing))
+		return -ENODEV;
 	if (vif->type != NL80211_IFTYPE_STATION)
 		return -EOPNOTSUPP;
 	return 0;
@@ -66,7 +74,7 @@ static void ssv6k_op_remove_interface(struct ieee80211_hw *hw,
 static int ssv6k_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 {
 	struct ssv6k_dev *dev = hw->priv;
-	u8 channel;
+	int channel;
 	int ret = 0;
 
 	(void)radio_idx;
@@ -75,9 +83,19 @@ static int ssv6k_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	if (!hw->conf.chandef.chan)
 		return -EINVAL;
 	channel = hw->conf.chandef.chan->hw_value;
+	if (channel < 1 || channel > 14)
+		return -EINVAL;
 
 	mutex_lock(&dev->lock);
-	if (dev->running)
+	if (READ_ONCE(dev->removing) || READ_ONCE(dev->stop_requested)) {
+		mutex_unlock(&dev->lock);
+		return -ECANCELED;
+	}
+	if (!READ_ONCE(dev->running) && READ_ONCE(dev->cleanup_pending)) {
+		mutex_unlock(&dev->lock);
+		return -EBUSY;
+	}
+	if (READ_ONCE(dev->running))
 		ret = ssv6k_rf_set_channel(dev, channel);
 	else
 		dev->channel = channel;
@@ -121,7 +139,8 @@ static void ssv6k_op_tx(struct ieee80211_hw *hw,
 			struct sk_buff *skb)
 {
 	(void)control;
-	(void)ssv6k_tx_packet(hw->priv, skb);
+	/* The mac80211 callback is atomic; the worker performs all I/O. */
+	ssv6k_tx_enqueue(hw->priv, skb);
 }
 
 const struct ieee80211_ops ssv6k_mac_ops = {
@@ -171,7 +190,8 @@ int ssv6k_mac_register(struct ssv6k_dev *dev)
 	hw->max_rate_tries = 1;
 	hw->max_listen_interval = 1;
 	hw->extra_tx_headroom = TXPB_OFFSET;
-	dev->channel = 1;
+	/* The supplied configuration defaults to channel 6. */
+	dev->channel = 6;
 
 	ret = ieee80211_register_hw(hw);
 	if (ret)

@@ -33,6 +33,14 @@ static int ssv6k_regulator = 1;
 module_param(ssv6k_regulator, int, 0444);
 MODULE_PARM_DESC(ssv6k_regulator, "RF regulator: 0=DCDC, 1=LDO (default)");
 
+/* 0 keeps the chip/default gain; 1-14 select wifi_tx_gain entries. */
+static int ssv6k_gain_level_b;
+module_param(ssv6k_gain_level_b, int, 0444);
+MODULE_PARM_DESC(ssv6k_gain_level_b, "11b TX gain level: 0=default, 1-14=table index");
+static int ssv6k_gain_level_gn;
+module_param(ssv6k_gain_level_gn, int, 0444);
+MODULE_PARM_DESC(ssv6k_gain_level_gn, "11g/n TX gain level: 0=default, 1-14=table index");
+
 struct ssv6k_rf_channel {
 	u8 channel;
 	u32 n;
@@ -114,7 +122,7 @@ static int ssv6k_rf_enable(struct ssv6k_dev *dev)
 				    SSV6K_RF_ENABLE_VALUE);
 }
 
-static int ssv6k_rf_disable(struct ssv6k_dev *dev)
+int ssv6k_rf_disable(struct ssv6k_dev *dev)
 {
 	return ssv6k_rf_update_bits(dev, SSV6K_RF_CONTROL_REG,
 				    SSV6K_RF_CONTROL_MASK,
@@ -199,8 +207,12 @@ static int ssv6k_rf_apply_ch_override(struct ssv6k_dev *dev, bool high)
 			ret = ssv6k_sdio_write_reg(dev, overrides[i].address,
 						   overrides[i].value);
 			if (ret) {
-				(void)ssv6k_rf_restore_override(dev, overrides,
-							count);
+				int rollback_ret = ssv6k_rf_restore_override(dev, overrides,
+							     count);
+
+				if (rollback_ret)
+					dev_err(dev->dev, "RF override rollback failed: %d\n",
+						rollback_ret);
 				return ret;
 			}
 		}
@@ -267,6 +279,8 @@ static int ssv6k_rf_tune_once(struct ssv6k_dev *dev,
 		return ret;
 
 	for (retry = 0; retry < SSV6K_RF_LOCK_RETRIES; retry++) {
+		if (READ_ONCE(dev->stop_requested))
+			return -ECANCELED;
 		mdelay(1);
 		ret = ssv6k_sdio_read_reg(dev, ADR_READ_ONLY_FLAGS_1, &reg);
 		if (ret)
@@ -283,7 +297,7 @@ static int ssv6k_rf_tune_once(struct ssv6k_dev *dev,
 }
 
 /* Apply crystal, regulator, and chip-specific values while writing tables. */
-static u32 ssv6k_rf_value(struct ssv6k_dev *dev, u32 address, u32 base)
+static u32 ssv6k_rf_value_base(struct ssv6k_dev *dev, u32 address, u32 base)
 {
 	u32 value = base;
 	size_t i;
@@ -333,6 +347,42 @@ static u32 ssv6k_rf_value(struct ssv6k_dev *dev, u32 address, u32 base)
 	return value;
 }
 
+static bool ssv6k_gain_level_valid(int level)
+{
+	return level >= 0 && level < (int)ARRAY_SIZE(wifi_tx_gain);
+}
+
+static int ssv6k_rf_check_gain_levels(struct ssv6k_dev *dev)
+{
+	if (!ssv6k_gain_level_valid(ssv6k_gain_level_b) ||
+	    !ssv6k_gain_level_valid(ssv6k_gain_level_gn)) {
+		dev_err(dev->dev,
+			"invalid TX gain levels B=%d GN=%d (valid 0..%d)\n",
+			ssv6k_gain_level_b, ssv6k_gain_level_gn,
+			(int)ARRAY_SIZE(wifi_tx_gain) - 1);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+/* Apply the reference's independent B (low word) and GN (high word) overrides. */
+static u32 ssv6k_rf_value(struct ssv6k_dev *dev, u32 address, u32 base)
+{
+	u32 value = ssv6k_rf_value_base(dev, address, base);
+
+	if (address != ADR_TX_GAIN_FACTOR)
+		return value;
+	if (ssv6k_gain_level_b) {
+		value &= 0xffff0000;
+		value |= wifi_tx_gain[ssv6k_gain_level_b] & 0x0000ffff;
+	}
+	if (ssv6k_gain_level_gn) {
+		value &= 0x0000ffff;
+		value |= wifi_tx_gain[ssv6k_gain_level_gn] & 0xffff0000;
+	}
+	return value;
+}
+
 static int ssv6k_rf_write_table(struct ssv6k_dev *dev,
 				const ssv_cabrio_reg *table, size_t count,
 				const char *name)
@@ -364,6 +414,9 @@ int ssv6k_rf_init(struct ssv6k_dev *dev)
 	u32 pll;
 	int ret;
 
+	ret = ssv6k_rf_check_gain_levels(dev);
+	if (ret)
+		return ret;
 	if (ssv6k_regulator != 0 && ssv6k_regulator != 1)
 		dev_warn(dev->dev, "invalid regulator %d; using DCDC\n",
 			 ssv6k_regulator);
@@ -446,6 +499,52 @@ void ssv6k_iq_set_state(struct ssv6k_dev *dev, u32 state)
 }
 
 /*
+ * Quiesce RX and discard queued packets before arming a calibration. This
+ * reduces stale-event confusion, but the protocol has no generation ID, so
+ * it cannot provide a complete late-event guarantee.
+ */
+static int ssv6k_iq_drain_rx(struct ssv6k_dev *dev)
+{
+	unsigned int count;
+	int ret = 0;
+	int err;
+
+	if (READ_ONCE(dev->stop_requested))
+		return -ECANCELED;
+	ssv6k_iq_set_state(dev, SSV6K_IQ_CALI_FAILED);
+	err = ssv6k_sdio_irq_disable(dev);
+	if (err)
+		ret = err;
+	cancel_work_sync(&dev->rx_work);
+
+	for (count = 0; count < 64; count++) {
+		struct sk_buff *skb;
+
+		err = ssv6k_sdio_read_packet(dev, &skb);
+		if (err == -ENODATA)
+			break;
+		if (err) {
+			if (!ret)
+				ret = err;
+			break;
+		}
+		dev_kfree_skb_any(skb);
+	}
+	if (count == 64 && !ret)
+		ret = -EAGAIN;
+
+	if (READ_ONCE(dev->stop_requested)) {
+		if (!ret)
+			ret = -ECANCELED;
+		return ret;
+	}
+	err = ssv6k_sdio_irq_enable(dev);
+	if (err && !ret)
+		ret = err;
+	return ret;
+}
+
+/*
  * Build and send the IQ calibration command, then wait for its host event.
  * The supplied event format has no generation ID, so late events remain a
  * hardware-validation risk.
@@ -468,6 +567,13 @@ int ssv6k_rf_iq_calibrate(struct ssv6k_dev *dev)
 	if (PHY_SETTING_SIZE > MAX_PHY_SETTING_TABLE_SIZE ||
 	    RF_SETTING_SIZE > MAX_RF_SETTING_TABLE_SIZE)
 		return -EINVAL;
+
+	ret = ssv6k_rf_check_gain_levels(dev);
+	if (ret)
+		return ret;
+	ret = ssv6k_iq_drain_rx(dev);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < ARRAY_SIZE(phy_setting); i++) {
 		if (phy_setting[i].address == ADR_TX_GAIN_FACTOR) {
@@ -523,7 +629,7 @@ int ssv6k_rf_iq_calibrate(struct ssv6k_dev *dev)
 		return -ECANCELED;
 	}
 	ssv6k_iq_set_state(dev, SSV6K_IQ_CALI_RUNNING);
-	ret = ssv6k_sdio_write_packet(dev, skb, 4);
+	ret = ssv6k_sdio_write_packet(dev, skb, 0);
 	dev_kfree_skb_any(skb);
 	if (ret) {
 		ssv6k_iq_set_state(dev, SSV6K_IQ_CALI_FAILED);
@@ -538,7 +644,10 @@ int ssv6k_rf_iq_calibrate(struct ssv6k_dev *dev)
 		return -ECANCELED;
 	}
 	if (!wait_ret) {
-		ssv6k_iq_set_state(dev, SSV6K_IQ_CALI_FAILED);
+		int drain_ret = ssv6k_iq_drain_rx(dev);
+
+		if (drain_ret)
+			return drain_ret;
 		return -ETIME;
 	}
 	if (wait_ret < 0) {
@@ -557,7 +666,6 @@ int ssv6k_rf_iq_calibrate(struct ssv6k_dev *dev)
 int ssv6k_rf_set_channel(struct ssv6k_dev *dev, u8 channel)
 {
 	const struct ssv6k_rf_channel *entry = NULL;
-	bool was_override_active;
 	size_t i;
 	int attempt;
 	int ret;
@@ -573,14 +681,17 @@ int ssv6k_rf_set_channel(struct ssv6k_dev *dev, u8 channel)
 	if (!entry)
 		return -EINVAL;
 
-	was_override_active = dev->rf_override_active;
 	ret = ssv6k_rf_apply_ch_override(dev, channel >= 13);
 	if (ret) {
 		dev->channel = 0;
-		return ret;
+		goto out_restore;
 	}
 
 	for (attempt = 0; attempt < SSV6K_RF_TUNE_ATTEMPTS; attempt++) {
+		if (READ_ONCE(dev->stop_requested)) {
+			ret = -ECANCELED;
+			goto out_restore;
+		}
 		ret = ssv6k_rf_tune_once(dev, entry);
 		if (!ret) {
 			dev->channel = channel;
@@ -592,8 +703,13 @@ int ssv6k_rf_set_channel(struct ssv6k_dev *dev, u8 channel)
 	ret = -ETIMEDOUT;
 
 out_restore:
-	if (channel >= 13 && !was_override_active)
-		(void)ssv6k_rf_apply_ch_override(dev, false);
+	if (dev->rf_override_active) {
+		int rollback_ret = ssv6k_rf_apply_ch_override(dev, false);
+
+		if (rollback_ret)
+			dev_err(dev->dev, "RF channel rollback failed: %d\n",
+				rollback_ret);
+	}
 	/* The hardware may have been disabled or only partially restored. */
 	dev->channel = 0;
 	return ret;
@@ -614,7 +730,7 @@ int ssv6k_rf_read_chip_identity(struct ssv6k_dev *dev)
 	dev->chip_identity_valid = false;
 	ret = ssv6k_sdio_write_reg(dev, SSV6K_EFUSE_CONTROL_REG, 0x11);
 	if (ret)
-		return ret;
+		goto out_restore;
 	ret = ssv6k_sdio_write_reg(dev, SSV6K_EFUSE_ID_SWITCH, 1);
 	if (ret)
 		goto out_restore;
@@ -633,8 +749,12 @@ int ssv6k_rf_read_chip_identity(struct ssv6k_dev *dev)
 out_restore:
 	restore_ret = ssv6k_sdio_write_reg(dev, SSV6K_EFUSE_CONTROL_REG,
 					   0x1800000a);
-	if (!ret)
-		ret = restore_ret;
+	if (restore_ret) {
+		dev_err(dev->dev, "failed to restore EFUSE control: %d\n",
+			restore_ret);
+		if (!ret)
+			ret = restore_ret;
+	}
 	if (identity_read && !ret && raw) {
 		dev->chip_identity = identity;
 		dev->chip_identity_valid = true;

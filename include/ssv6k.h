@@ -52,6 +52,9 @@ struct ssv6k_dev {
 	struct device *dev;
 	struct mutex lock;
 	struct work_struct rx_work;
+	struct work_struct tx_work;
+	struct sk_buff_head tx_queue;
+	spinlock_t tx_lock;
 	wait_queue_head_t fw_wait_q;
 	wait_queue_head_t start_wait_q;
 	wait_queue_head_t irq_wait_q;
@@ -65,18 +68,23 @@ struct ssv6k_dev {
 	u8 mac_addr[ETH_ALEN];
 	u8 bssid[ETH_ALEN];
 	u8 channel;
+	u16 tx_seq_no; /* Updated only by the single TX worker. */
 	u32 chip_identity;
 	u32 rf_saved_regs[SSV6K_RF_MAX_SAVED_REGS];
 	u8 rf_saved_count;
 	bool chip_identity_valid;
 	bool rf_override_active;
+	bool rf_initialized;
 	bool starting;
 	bool stop_requested;
+	bool removing;
+	bool cleanup_pending;
 	bool running;
 	bool firmware_loaded;
 	bool mac_registered;
 	bool irq_enabled;
 	bool rx_enabled;
+	bool tx_accepting;
 
 	struct ieee80211_supported_band band;
 	struct ieee80211_channel channels[14];
@@ -94,16 +102,17 @@ int ssv6k_sdio_write_packet(struct ssv6k_dev *dev, struct sk_buff *skb,
 			    u8 queue);
 int ssv6k_sdio_load_firmware(struct ssv6k_dev *dev, const char *name);
 int ssv6k_sdio_irq_enable(struct ssv6k_dev *dev);
-void ssv6k_sdio_irq_disable(struct ssv6k_dev *dev);
+int ssv6k_sdio_irq_disable(struct ssv6k_dev *dev);
 void ssv6k_rx_schedule(struct ssv6k_dev *dev);
 
 int ssv6k_hw_init(struct ssv6k_dev *dev);
 int ssv6k_hw_start(struct ssv6k_dev *dev);
-void ssv6k_hw_stop(struct ssv6k_dev *dev);
+int ssv6k_hw_stop(struct ssv6k_dev *dev);
 int ssv6k_hw_set_bssid(struct ssv6k_dev *dev, const u8 *bssid);
 
 int ssv6k_rf_read_chip_identity(struct ssv6k_dev *dev);
 int ssv6k_rf_init(struct ssv6k_dev *dev);
+int ssv6k_rf_disable(struct ssv6k_dev *dev);
 int ssv6k_rf_iq_calibrate(struct ssv6k_dev *dev);
 void ssv6k_iq_set_state(struct ssv6k_dev *dev, u32 state);
 int ssv6k_rf_restore(struct ssv6k_dev *dev);
@@ -113,6 +122,10 @@ int ssv6k_mac_register(struct ssv6k_dev *dev);
 void ssv6k_mac_unregister(struct ssv6k_dev *dev);
 
 int ssv6k_tx_packet(struct ssv6k_dev *dev, struct sk_buff *skb);
+void ssv6k_tx_enable(struct ssv6k_dev *dev);
+void ssv6k_tx_enqueue(struct ssv6k_dev *dev, struct sk_buff *skb);
+void ssv6k_tx_work(struct work_struct *work);
+void ssv6k_tx_quiesce(struct ssv6k_dev *dev);
 void ssv6k_rx_work(struct work_struct *work);
 
 #endif
