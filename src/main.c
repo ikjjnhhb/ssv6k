@@ -10,11 +10,13 @@
 
 #include "ssv6k.h"
 
+/* Register the SDIO driver when the module is loaded. */
 static int __init ssv6k_init(void)
 {
 	return ssv6k_sdio_register();
 }
 
+/* Unregister the SDIO driver; probe/remove handle device cleanup. */
 static void __exit ssv6k_exit(void)
 {
 	ssv6k_sdio_unregister();

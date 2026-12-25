@@ -37,6 +37,7 @@ static u32 ssv6k_get_le32(const u8 *p)
 	       ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
+/* Register reads use the SDIO I/O ports with the host claimed. */
 int ssv6k_sdio_read_reg(struct ssv6k_dev *dev, u32 addr, u32 *value)
 {
 	struct sdio_func *func = dev->func;
@@ -57,6 +58,7 @@ int ssv6k_sdio_read_reg(struct ssv6k_dev *dev, u32 addr, u32 *value)
 	return ret;
 }
 
+/* Write an address/data pair through the SDIO register port. */
 int ssv6k_sdio_write_reg(struct ssv6k_dev *dev, u32 addr, u32 value)
 {
 	struct sdio_func *func = dev->func;
@@ -72,6 +74,7 @@ int ssv6k_sdio_write_reg(struct ssv6k_dev *dev, u32 addr, u32 value)
 	return ret;
 }
 
+/* Select an SRAM address, then write data while the host is claimed. */
 static int ssv6k_sdio_write_sram_locked(struct ssv6k_dev *dev, u32 addr,
 					u8 *data, size_t size)
 {
@@ -108,6 +111,7 @@ static int ssv6k_sdio_write_sram(struct ssv6k_dev *dev, u32 addr,
 	return ret;
 }
 
+/* Validate the card-provided length and copy the packet into an SKB. */
 int ssv6k_sdio_read_packet(struct ssv6k_dev *dev, struct sk_buff **out_skb)
 {
 	struct sdio_func *func = dev->func;
@@ -160,6 +164,7 @@ out_free:
 	return ret;
 }
 
+/* Copy to an aligned buffer because SDIO transfers may require padding. */
 int ssv6k_sdio_write_packet(struct ssv6k_dev *dev, struct sk_buff *skb,
 			    u8 queue)
 {
@@ -188,6 +193,11 @@ int ssv6k_sdio_write_packet(struct ssv6k_dev *dev, struct sk_buff *skb,
 	return ret;
 }
 
+/*
+ * Experimental firmware loader. This newly written uploader is not an exact
+ * copy of the reference: chunking and checksum-error behavior differ and
+ * require validation on the actual hardware.
+ */
 static int ssv6k_sdio_upload_firmware(struct ssv6k_dev *dev,
 				      const struct firmware *fw)
 {
@@ -284,6 +294,7 @@ out_reset:
 	goto out_free;
 }
 
+/* Request the runtime firmware blob; it is not bundled with this module. */
 int ssv6k_sdio_load_firmware(struct ssv6k_dev *dev, const char *name)
 {
 	const struct firmware *fw;
@@ -318,6 +329,7 @@ static void ssv6k_sdio_wait_irq_locked(struct ssv6k_dev *dev)
 	}
 }
 
+/* The SDIO ISR only schedules RX work; packet processing happens later. */
 static void ssv6k_sdio_irq_handler(struct sdio_func *func)
 {
 	struct ssv6k_dev *dev = sdio_get_drvdata(func);
@@ -340,6 +352,7 @@ static void ssv6k_sdio_irq_handler(struct sdio_func *func)
 		wake_up(&dev->irq_wait_q);
 }
 
+/* Enable RX interrupts and install the handler, cleaning up on failure. */
 int ssv6k_sdio_irq_enable(struct ssv6k_dev *dev)
 {
 	bool claimed = false;
@@ -406,6 +419,7 @@ int ssv6k_sdio_irq_enable(struct ssv6k_dev *dev)
 	return ret;
 }
 
+/* Mask interrupts and wait for active ISR handling before releasing it. */
 void ssv6k_sdio_irq_disable(struct ssv6k_dev *dev)
 {
 	int mask_ret = 0;
@@ -472,6 +486,7 @@ out:
 	return ret;
 }
 
+/* Allocate mac80211 state, enable SDIO function 1, and discover I/O ports. */
 static int ssv6k_sdio_probe(struct sdio_func *func,
 			    const struct sdio_device_id *id)
 {
@@ -527,6 +542,10 @@ err_free_hw:
 	return ret;
 }
 
+/*
+ * Stop hardware before freeing mac80211 state. If cleanup cannot be completed
+ * safely, leave the device registered rather than freeing live state.
+ */
 static void ssv6k_sdio_remove(struct sdio_func *func)
 {
 	struct ssv6k_dev *dev = sdio_get_drvdata(func);

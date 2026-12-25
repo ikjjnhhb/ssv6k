@@ -26,6 +26,10 @@ static int ssv6k_tx_rate(struct ssv6k_dev *dev, struct sk_buff *skb)
 	return dev->rates[index].hw_value;
 }
 
+/*
+ * Build the SSV TX descriptor in front of the 802.11 frame and write it to
+ * the selected hardware queue. Error paths return the SKB to mac80211.
+ */
 int ssv6k_tx_packet(struct ssv6k_dev *dev, struct sk_buff *skb)
 {
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
@@ -124,6 +128,10 @@ err_free:
 	return ret;
 }
 
+/*
+ * Host events are control messages, not 802.11 frames. Handle IQ completion
+ * here and consume the event without reading beyond its validated length.
+ */
 static void ssv6k_rx_host_event(struct ssv6k_dev *dev, struct sk_buff *skb)
 {
 	struct cfg_host_event *event = (struct cfg_host_event *)skb->data;
@@ -157,6 +165,10 @@ out_free:
 	dev_kfree_skb_any(skb);
 }
 
+/*
+ * Distinguish host events from RX frames, validate lengths, then remove the
+ * SSV header and trailer before passing the frame to mac80211.
+ */
 static void ssv6k_rx_process(struct ssv6k_dev *dev, struct sk_buff *skb)
 {
 	struct ssv6200_rx_desc *desc;
@@ -228,6 +240,7 @@ void ssv6k_rx_schedule(struct ssv6k_dev *dev)
 		schedule_work(&dev->rx_work);
 }
 
+/* The SDIO ISR schedules this work; packet processing happens in process context. */
 void ssv6k_rx_work(struct work_struct *work)
 {
 	struct ssv6k_dev *dev = container_of(work, struct ssv6k_dev, rx_work);

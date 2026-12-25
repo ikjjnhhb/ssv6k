@@ -9,11 +9,13 @@
 
 #include "ssv6k.h"
 
+/* 2.4 GHz center frequencies, indexed by channel number minus one. */
 static const u16 ssv6k_frequencies[14] = {
 	2412, 2417, 2422, 2427, 2432, 2437, 2442,
 	2447, 2452, 2457, 2462, 2467, 2472, 2484
 };
 
+/* Legacy rates in mac80211 units, with the corresponding SSV rate IDs. */
 static const struct ieee80211_rate ssv6k_rate_template[12] = {
 	{ .bitrate = 10, .hw_value = 0x00, .hw_value_short = 0x00 },
 	{ .bitrate = 20, .hw_value = 0x01, .hw_value_short = 0x04,
@@ -32,6 +34,7 @@ static const struct ieee80211_rate ssv6k_rate_template[12] = {
 	{ .bitrate = 540, .hw_value = 0x0e },
 };
 
+/* mac80211 lifecycle callbacks delegate hardware work to hw.c. */
 static int ssv6k_op_start(struct ieee80211_hw *hw)
 {
 	return ssv6k_hw_start(hw->priv);
@@ -59,6 +62,7 @@ static void ssv6k_op_remove_interface(struct ieee80211_hw *hw,
 	(void)vif;
 }
 
+/* Apply a channel change immediately only while the hardware is running. */
 static int ssv6k_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 {
 	struct ssv6k_dev *dev = hw->priv;
@@ -98,6 +102,7 @@ static void ssv6k_op_bss_info_changed(struct ieee80211_hw *hw,
 		dev_err(dev->dev, "failed to program BSSID: %d\n", ret);
 }
 
+/* Hardware encryption is not implemented, so reject key installation. */
 static int ssv6k_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 			    struct ieee80211_vif *vif, struct ieee80211_sta *sta,
 			    struct ieee80211_key_conf *key)
@@ -110,6 +115,7 @@ static int ssv6k_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	return -EOPNOTSUPP;
 }
 
+/* mac80211 hands each frame to the TX path, which consumes the SKB. */
 static void ssv6k_op_tx(struct ieee80211_hw *hw,
 			struct ieee80211_tx_control *control,
 			struct sk_buff *skb)
@@ -129,6 +135,7 @@ const struct ieee80211_ops ssv6k_mac_ops = {
 	.set_key = ssv6k_op_set_key,
 };
 
+/* Build the supported band and register a station-only mac80211 device. */
 int ssv6k_mac_register(struct ssv6k_dev *dev)
 {
 	struct ieee80211_hw *hw = dev->hw;
@@ -158,6 +165,7 @@ int ssv6k_mac_register(struct ssv6k_dev *dev)
 	dev->band.n_bitrates = ARRAY_SIZE(dev->rates);
 	hw->wiphy->bands[NL80211_BAND_2GHZ] = &dev->band;
 	hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
+	/* Current station-mode limits: four queues, one rate, one retry. */
 	hw->queues = 4;
 	hw->max_rates = 1;
 	hw->max_rate_tries = 1;

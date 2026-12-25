@@ -11,6 +11,7 @@
 #include "ssv6k.h"
 #include "ssv_firmware_version.h"
 
+/* The second MAC/BSSID register word contains only address bytes 4 and 5. */
 static u32 ssv6k_mac_high_word(const u8 *addr)
 {
 	/* The hardware register uses only bits 15:0 of the second word. */
@@ -41,6 +42,7 @@ static int ssv6k_hw_write_bssid(struct ssv6k_dev *dev)
 				    ssv6k_mac_high_word(dev->bssid));
 }
 
+/* Cache the BSSID before firmware is loaded and write it when possible. */
 int ssv6k_hw_set_bssid(struct ssv6k_dev *dev, const u8 *bssid)
 {
 	int ret = 0;
@@ -67,6 +69,11 @@ static int ssv6k_hw_enable_phy_master(struct ssv6k_dev *dev)
 	return ssv6k_sdio_write_reg(dev, ADR_PHY_EN_1, reg);
 }
 
+/*
+ * Start sequence: program identity, initialize RF, load and verify firmware,
+ * enable RX interrupts for IQ calibration, then tune the selected channel.
+ * dev->lock serializes this sequence with stop and channel changes.
+ */
 int ssv6k_hw_start(struct ssv6k_dev *dev)
 {
 	u32 info_size;
@@ -204,6 +211,10 @@ out_unlock:
 	return ret;
 }
 
+/*
+ * Request cancellation and wait for start to finish before disabling RX/RF.
+ * The RX workqueue is cancelled after the hardware has been stopped.
+ */
 void ssv6k_hw_stop(struct ssv6k_dev *dev)
 {
 	int ret;

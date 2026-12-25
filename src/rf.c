@@ -13,6 +13,7 @@
 #include "ssv6k.h"
 #include "ssv6k_rf_tables.h"
 
+/* RF control and EFUSE registers used by the experimental setup. */
 #define SSV6K_RF_CONTROL_REG 0xce010000
 #define SSV6K_RF_CONTROL_MASK 0x00003000
 #define SSV6K_RF_DISABLE_VALUE 0x00001000
@@ -92,6 +93,7 @@ static const struct ssv6k_rf_chip_override ssv6k_chip_overrides[] = {
 	{ ADR_TX_GAIN_FACTOR, 0x5b606c72, 0x60606060, 0x6c726c72 },
 };
 
+/* Read-modify-write helper for hardware registers. */
 static int ssv6k_rf_update_bits(struct ssv6k_dev *dev, u32 address,
 				u32 mask, u32 value)
 {
@@ -157,6 +159,10 @@ static int ssv6k_rf_restore_override(struct ssv6k_dev *dev,
 	return 0;
 }
 
+/*
+ * Channels 13 and 14 need chip-specific register overrides. Save the original
+ * values so they can be restored when leaving those channels.
+ */
 static int ssv6k_rf_apply_ch_override(struct ssv6k_dev *dev, bool high)
 {
 	const struct ssv6k_rf_override *overrides;
@@ -214,6 +220,7 @@ int ssv6k_rf_restore(struct ssv6k_dev *dev)
 	return ssv6k_rf_apply_ch_override(dev, false);
 }
 
+/* Program one 24 MHz channel and poll until the PLL reports lock. */
 static int ssv6k_rf_tune_once(struct ssv6k_dev *dev,
 			      const struct ssv6k_rf_channel *channel)
 {
@@ -275,6 +282,7 @@ static int ssv6k_rf_tune_once(struct ssv6k_dev *dev,
 	return -ETIMEDOUT;
 }
 
+/* Apply crystal, regulator, and chip-specific values while writing tables. */
 static u32 ssv6k_rf_value(struct ssv6k_dev *dev, u32 address, u32 base)
 {
 	u32 value = base;
@@ -346,6 +354,10 @@ static int ssv6k_rf_write_table(struct ssv6k_dev *dev,
 	return 0;
 }
 
+/*
+ * Write RF/PHY tables and perform reference-based initialization checks.
+ * This sequence is compile-verified but has not been hardware-validated.
+ */
 int ssv6k_rf_init(struct ssv6k_dev *dev)
 {
 	u32 reg;
@@ -422,6 +434,7 @@ int ssv6k_rf_init(struct ssv6k_dev *dev)
 				    0xaaaaaaaa);
 }
 
+/* Publish IQ state to both the calibration waiter and interrupt handler. */
 void ssv6k_iq_set_state(struct ssv6k_dev *dev, u32 state)
 {
 	unsigned long flags;
@@ -432,6 +445,11 @@ void ssv6k_iq_set_state(struct ssv6k_dev *dev, u32 state)
 	wake_up_interruptible(&dev->fw_wait_q);
 }
 
+/*
+ * Build and send the IQ calibration command, then wait for its host event.
+ * The supplied event format has no generation ID, so late events remain a
+ * hardware-validation risk.
+ */
 int ssv6k_rf_iq_calibrate(struct ssv6k_dev *dev)
 {
 	struct ssv6xxx_iqk_cfg cfg = { 0 };
@@ -532,6 +550,10 @@ int ssv6k_rf_iq_calibrate(struct ssv6k_dev *dev)
 	return 0;
 }
 
+/*
+ * Select the channel table entry, apply high-channel overrides, and retry
+ * tuning while the PLL does not lock.
+ */
 int ssv6k_rf_set_channel(struct ssv6k_dev *dev, u8 channel)
 {
 	const struct ssv6k_rf_channel *entry = NULL;
@@ -577,6 +599,10 @@ out_restore:
 	return ret;
 }
 
+/*
+ * Read a simplified EFUSE identity. A partial or empty read must not select
+ * chip-specific overrides; the generic table is the fallback.
+ */
 int ssv6k_rf_read_chip_identity(struct ssv6k_dev *dev)
 {
 	u32 identity = 0;

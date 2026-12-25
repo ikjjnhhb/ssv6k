@@ -7,6 +7,14 @@
 #ifndef SSV6K_H
 #define SSV6K_H
 
+/*
+ * Shared device state and interfaces between the SDIO, hardware, RF,
+ * mac80211, and packet paths.
+ *
+ * dev->lock serializes hardware lifecycle and channel changes. The RX
+ * workqueue processes packets outside the SDIO interrupt context, while
+ * iq_lock protects calibration state shared with the interrupt handler.
+ */
 #include <linux/etherdevice.h>
 #include <linux/atomic.h>
 #include <linux/mutex.h>
